@@ -1,0 +1,16 @@
+node_modules
+dist
+coverage
+.git
+.env
+.env.*
+tests
+*.md
+!README.md
+.eslintrc.js
+.prettierrc
+jest.config.js
+Makefile
+AGENTS.md
+product_crud_microservice.plan.md
+task.md

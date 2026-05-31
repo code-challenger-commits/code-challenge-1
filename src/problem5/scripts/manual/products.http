@@ -1,0 +1,224 @@
+# Product CRUD API — manual verification
+#
+# Prerequisites:
+#   cd src/problem5 && make up
+#   API:        http://localhost:3000
+#   Swagger UI: http://localhost:3000/api-docs  (alias: /api/v1/docs)
+#   Jaeger UI:  http://localhost:16686
+#
+# Usage (Antigravity / VS Code REST Client — click "Send Request" above each request):
+#   Named responses: {{requestName.response.body.field}} (using standard REST Client syntax).
+#   Run requests in order: some requests depend on variables from previous responses.
+#   Re-run safely: SKUs include {{$timestamp}} to avoid duplicate-SKU conflicts.
+
+@baseUrl = http://localhost:3000
+@runId = {{$timestamp}}
+@correlationId = manual-{{$timestamp}}
+
+###############################################################################
+# 1. Health & observability
+###############################################################################
+
+### 1a. Liveness
+GET {{baseUrl}}/health
+
+### 1b. Readiness (DB connected)
+GET {{baseUrl}}/health/ready
+
+### 1c. Telemetry status (tracing + metrics)
+GET {{baseUrl}}/health/telemetry
+
+### 1d. Prometheus metrics (plain text)
+GET {{baseUrl}}/metrics
+
+###############################################################################
+# 2. Create products (capture id + version for later steps)
+###############################################################################
+
+### 2a. Create primary product
+# @name createProduct
+POST {{baseUrl}}/api/v1/products
+Content-Type: application/json
+x-correlation-id: {{correlationId}}
+
+{
+  "name": "Manual Test Widget",
+  "description": "Created via products.http",
+  "sku": "MAN-{{runId}}",
+  "price": 19.99,
+  "category": "gadgets",
+  "stockQuantity": 10,
+  "createdBy": "manual-test"
+}
+
+### 2b. Create second product (for list / pagination)
+# @name createProductB
+POST {{baseUrl}}/api/v1/products
+Content-Type: application/json
+
+{
+  "name": "Manual Test Gadget",
+  "sku": "MAN-B-{{runId}}",
+  "price": 49.99,
+  "category": "gadgets",
+  "stockQuantity": 3
+}
+
+###############################################################################
+# 3. Read single product
+###############################################################################
+
+### 3. Get product by ID (from step 2a)
+GET {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+
+### 3b. Not found (expect 404)
+GET {{baseUrl}}/api/v1/products/00000000-0000-4000-8000-000000000000
+
+###############################################################################
+# 4. List and filter
+###############################################################################
+
+### 4a. List by category
+GET {{baseUrl}}/api/v1/products?category=gadgets&limit=20
+
+### 4b. Filter active products in price range
+GET {{baseUrl}}/api/v1/products?isActive=true&minPrice=10&maxPrice=100&limit=20
+
+### 4c. First page (small limit for cursor demo)
+# @name listPage1
+GET {{baseUrl}}/api/v1/products?limit=1
+
+### 4d. Second page using cursor from 4c
+GET {{baseUrl}}/api/v1/products?limit=1&cursor={{listPage1.response.body.pagination.nextCursor}}
+
+###############################################################################
+# 5. Partial update (optimistic locking)
+###############################################################################
+
+### 5a. PATCH — requires version from create/get (expect version 2)
+# @name patchProduct
+PATCH {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+Content-Type: application/json
+
+{
+  "version": {{createProduct.response.body.version}},
+  "name": "Manual Test Widget (patched)",
+  "price": 24.99,
+  "updatedBy": "manual-test"
+}
+
+### 5b. Verify patch persisted
+GET {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+
+### 5c. Stale version conflict (expect 409 VERSION_CONFLICT)
+PATCH {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+Content-Type: application/json
+
+{
+  "version": {{createProduct.response.body.version}},
+  "price": 99.99
+}
+
+### 5d. Validation error — version only, no fields (expect 400)
+PATCH {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+Content-Type: application/json
+
+{
+  "version": {{patchProduct.response.body.version}}
+}
+
+###############################################################################
+# 6. Full update (PUT)
+###############################################################################
+
+### 6. PUT — use current version from patch (expect version 3)
+# @name putProduct
+PUT {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+Content-Type: application/json
+
+{
+  "version": {{patchProduct.response.body.version}},
+  "name": "Manual Test Widget (put)",
+  "description": "Full update via PUT",
+  "price": 29.99,
+  "sku": "MAN-{{runId}}",
+  "category": "electronics",
+  "stockQuantity": 15,
+  "updatedBy": "manual-test"
+}
+
+### 6b. Confirm PUT result
+GET {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+
+###############################################################################
+# 7. Soft delete and SKU reuse
+###############################################################################
+
+### 7a. Soft delete primary product (expect 204)
+DELETE {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+Content-Type: application/json
+
+{
+  "updatedBy": "manual-test"
+}
+
+### 7a-b. Soft-deleted product still retrievable (isActive: false, version incremented)
+GET {{baseUrl}}/api/v1/products/{{createProduct.response.body.id}}
+
+### 7b. Deleted product hidden from active list
+GET {{baseUrl}}/api/v1/products?isActive=true&limit=100
+
+### 7c. Deleted product visible in inactive list
+GET {{baseUrl}}/api/v1/products?isActive=false&limit=100
+
+### 7d. Reuse SKU after soft delete (expect 201)
+# @name reuseSkuProduct
+POST {{baseUrl}}/api/v1/products
+Content-Type: application/json
+
+{
+  "name": "Reused SKU Product",
+  "sku": "MAN-{{runId}}",
+  "price": 39.99,
+  "category": "gadgets"
+}
+
+### 7e. Duplicate SKU among active products (expect 409 DUPLICATE_SKU)
+POST {{baseUrl}}/api/v1/products
+Content-Type: application/json
+
+{
+  "name": "Duplicate SKU Attempt",
+  "sku": "MAN-{{runId}}",
+  "price": 1.00
+}
+
+###############################################################################
+# 8. Validation smoke tests
+###############################################################################
+
+### 8a. Invalid create payload (expect 400)
+POST {{baseUrl}}/api/v1/products
+Content-Type: application/json
+
+{
+  "name": "",
+  "sku": "bad sku!",
+  "price": -1
+}
+
+### 8b. Invalid cursor (expect 400 INVALID_CURSOR)
+GET {{baseUrl}}/api/v1/products?cursor=not-a-valid-cursor
+
+### 8c. Invalid UUID param (expect 400)
+GET {{baseUrl}}/api/v1/products/not-a-uuid
+
+###############################################################################
+# 9. Cleanup (optional)
+###############################################################################
+
+### 9a. Delete reused product
+DELETE {{baseUrl}}/api/v1/products/{{reuseSkuProduct.response.body.id}}
+
+### 9b. Delete second product from step 2b
+DELETE {{baseUrl}}/api/v1/products/{{createProductB.response.body.id}}
